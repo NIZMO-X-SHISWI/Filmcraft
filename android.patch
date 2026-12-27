@@ -426,7 +426,7 @@ index 0000000..1c833b8
 +</manifest>
 diff --git a/apps/filmcraft-android/android/app/src/main/java/com/nizmo/filmcraft/MainActivity.java b/apps/filmcraft-android/android/app/src/main/java/com/nizmo/filmcraft/MainActivity.java
 new file mode 100644
-index 0000000..24b48fa
+index 0000000..cc00e91
 --- /dev/null
 +++ b/apps/filmcraft-android/android/app/src/main/java/com/nizmo/filmcraft/MainActivity.java
 @@ -0,0 +1,92 @@
@@ -485,7 +485,7 @@ index 0000000..24b48fa
 +            part.renameTo(new File(inbox, name));
 +        } catch (IOException e) {
 +            part.delete();
-+            say("تعذر استيراد الملف");
++            say("Could not import the file");
 +        }
 +    }
 +
@@ -499,16 +499,16 @@ index 0000000..24b48fa
 +            v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/FilmCraft");
 +            Uri uri = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
 +            if (uri == null) {
-+                say("تعذر الحفظ في المعرض");
++                say("Could not save to the gallery");
 +                return;
 +            }
 +            try (InputStream in = new FileInputStream(file); OutputStream out = getContentResolver().openOutputStream(uri)) {
 +                copy(in, out);
 +                file.delete();
-+                say("حُفظ الفيديو في Movies/FilmCraft");
++                say("Video saved to Movies/FilmCraft");
 +            } catch (IOException e) {
 +                getContentResolver().delete(uri, null, null);
-+                say("تعذر الحفظ في المعرض");
++                say("Could not save to the gallery");
 +            }
 +        }).start();
 +    }
@@ -8300,18 +8300,30 @@ HcmV?d00001
 
 diff --git a/apps/filmcraft-android/src/ar.rs b/apps/filmcraft-android/src/ar.rs
 new file mode 100644
-index 0000000..551ca4f
+index 0000000..e67da89
 --- /dev/null
 +++ b/apps/filmcraft-android/src/ar.rs
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,21 @@
 +//! egui neither joins Arabic letters nor orders right-to-left text, so labels are prepared here.
 +
 +use unicode_bidi::BidiInfo;
 +
 +pub fn ar(s: &str) -> String {
++    // Other languages must pass through: a right-to-left base would move their punctuation.
++    if !s.chars().any(|c| ('\u{600}'..='\u{6ff}').contains(&c)) {
++        return s.to_string();
++    }
 +    let shaped = ar_reshaper::reshape_line(s);
 +    let bidi = BidiInfo::new(&shaped, Some(unicode_bidi::Level::rtl()));
 +    bidi.paragraphs.iter().map(|p| bidi.reorder_line(p, p.range.clone())).collect()
++}
++
++#[cfg(test)]
++mod tests {
++    #[test]
++    fn latin_text_is_untouched() {
++        assert_eq!(super::ar("Hello, world!"), "Hello, world!");
++    }
 +}
 diff --git a/apps/filmcraft-android/src/edit.rs b/apps/filmcraft-android/src/edit.rs
 new file mode 100644
@@ -8598,10 +8610,10 @@ index 0000000..5bcfa0d
 +}
 diff --git a/apps/filmcraft-android/src/ui.rs b/apps/filmcraft-android/src/ui.rs
 new file mode 100644
-index 0000000..fc78d87
+index 0000000..9839d33
 --- /dev/null
 +++ b/apps/filmcraft-android/src/ui.rs
-@@ -0,0 +1,411 @@
+@@ -0,0 +1,438 @@
 +//! The phone screen: preview, transport, timeline, bottom tools.
 +
 +use std::time::Instant;
@@ -8611,6 +8623,7 @@ index 0000000..fc78d87
 +use filmcraft_project::{ClipId, TrackKind};
 +use filmcraft_ui_egui::FilmcraftApp;
 +use filmcraft_ui_egui::frames::{FrameKey, Target};
++use filmcraft_ui_egui::i18n::{self, t};
 +
 +use crate::ar::ar;
 +use crate::{Platform, edit};
@@ -8641,6 +8654,7 @@ index 0000000..fc78d87
 +    command: Option<&'static str>,
 +    params: String,
 +    status: String,
++    language: String,
 +    export: Option<(u64, std::path::PathBuf)>,
 +    texture: Option<(FrameKey, egui::TextureHandle)>,
 +    poll: Instant,
@@ -8664,6 +8678,8 @@ index 0000000..fc78d87
 +        }
 +        let mut app = FilmcraftApp::new(session, &ctx);
 +        app.audio = Some(Box::new(crate::audio::CpalOut::new()));
++        let language = std::fs::read_to_string(platform.dir.join("language.txt")).unwrap_or_else(|_| "en".into());
++        i18n::apply_language(&mut app, &ctx, &language);
 +        let saved = app.session.render_revision();
 +        Self {
 +            app,
@@ -8680,6 +8696,7 @@ index 0000000..fc78d87
 +            command: None,
 +            params: "{}".into(),
 +            status,
++            language,
 +            export: None,
 +            texture: None,
 +            poll: Instant::now(),
@@ -8716,7 +8733,7 @@ index 0000000..fc78d87
 +            match done {
 +                Some(Ok(_)) => {
 +                    self.platform.publish(&path);
-+                    self.status = ar("اكتمل التصدير");
++                    self.status = format!("{}: 100%", t("Export"));
 +                    self.export = None;
 +                }
 +                Some(Err(e)) => {
@@ -8733,7 +8750,7 @@ index 0000000..fc78d87
 +        ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
 +        let s = &self.app.session;
 +        let Some(id) = s.state.active_sequence else {
-+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, ar("اضغط + لإضافة فيديو"), FontId::proportional(16.0), Color32::GRAY);
++            ui.painter().text(rect.center(), Align2::CENTER_CENTER, t("Import"), FontId::proportional(16.0), Color32::GRAY);
 +            return;
 +        };
 +        let rate = s.sequence_rate();
@@ -8815,34 +8832,34 @@ index 0000000..fc78d87
 +    }
 +
 +    fn tool(ui: &mut egui::Ui, label: &str) -> bool {
-+        ui.add(egui::Button::new(ar(label)).min_size(vec2(72.0, 44.0))).clicked()
++        ui.add(egui::Button::new(t(label)).min_size(vec2(72.0, 44.0))).clicked()
 +    }
 +
 +    fn panel(&mut self, ui: &mut egui::Ui) {
 +        match self.tab {
 +            Tab::Cut => {
 +                ui.horizontal_wrapped(|ui| {
-+                    if Self::tool(ui, "تقسيم") {
++                    if Self::tool(ui, "Split") {
 +                        let r = edit::split(&mut self.app.session);
 +                        self.report(r);
 +                    }
 +                    if let Some(id) = self.selected {
-+                        if Self::tool(ui, "قص البداية") {
++                        if Self::tool(ui, "Trim In") {
 +                            let r = edit::trim_to_playhead(&mut self.app.session, id, true);
 +                            self.report(r);
 +                        }
-+                        if Self::tool(ui, "قص النهاية") {
++                        if Self::tool(ui, "Trim Out") {
 +                            let r = edit::trim_to_playhead(&mut self.app.session, id, false);
 +                            self.report(r);
 +                        }
-+                        if Self::tool(ui, "حذف") {
++                        if Self::tool(ui, "Delete") {
 +                            let r = edit::delete(&mut self.app.session);
 +                            self.report(r);
 +                        }
 +                    }
 +                });
 +                if self.selected.is_some() {
-+                    let done = ui.add(egui::Slider::new(&mut self.speed, 10.0..=400.0).text(ar("السرعة %"))).drag_stopped();
++                    let done = ui.add(egui::Slider::new(&mut self.speed, 10.0..=400.0).text(format!("{} %", t("Speed")))).drag_stopped();
 +                    if done {
 +                        let r = edit::speed(&mut self.app.session, self.speed);
 +                        self.report(r);
@@ -8850,32 +8867,32 @@ index 0000000..fc78d87
 +                }
 +            }
 +            Tab::Audio => {
-+                if Self::tool(ui, "إضافة صوت") {
++                if Self::tool(ui, "Import") {
 +                    self.platform.pick_media();
 +                }
-+                if self.selected.is_some() && ui.add(egui::Slider::new(&mut self.db, -40.0..=15.0).text(ar("مستوى الصوت dB"))).drag_stopped() {
++                if self.selected.is_some() && ui.add(egui::Slider::new(&mut self.db, -40.0..=15.0).text(format!("{} dB", t("Volume")))).drag_stopped() {
 +                    let r = edit::volume(&mut self.app.session, self.db);
 +                    self.report(r);
 +                }
 +            }
 +            Tab::Text => {
 +                ui.text_edit_singleline(&mut self.text);
-+                if Self::tool(ui, "إضافة نص") && !self.text.is_empty() {
-+                    // The renderer draws characters as given, so Arabic is shaped first.
++                if Self::tool(ui, "Add") && !self.text.is_empty() {
++                    // The renderer draws characters as given, so Arabic typed by the user is shaped first.
 +                    let r = edit::add_text(&mut self.app.session, &ar(&self.text));
 +                    self.report(r);
 +                }
 +            }
 +            Tab::Effects => {
 +                ui.horizontal_wrapped(|ui| {
-+                    for (label, id) in [("تمويه", "gaussian_blur"), ("عكس أفقي", "horizontal_flip"), ("أبيض وأسود", "black_white")] {
++                    for (label, id) in [("Blur", "gaussian_blur"), ("Horizontal Flip", "horizontal_flip"), ("Black & White", "black_white")] {
 +                        if Self::tool(ui, label) {
 +                            let r = edit::apply_effect(&mut self.app.session, id);
 +                            self.report(r);
 +                        }
 +                    }
 +                    if let Some(clip) = self.selected {
-+                        for (label, id) in [("تلاشي", "cross_dissolve"), ("إلى الأسود", "dip_to_black")] {
++                        for (label, id) in [("Cross Dissolve", "cross_dissolve"), ("Dip to Black", "dip_to_black")] {
 +                            if Self::tool(ui, label) {
 +                                let r = edit::transition(&mut self.app.session, clip, id);
 +                                self.report(r);
@@ -8886,12 +8903,12 @@ index 0000000..fc78d87
 +            }
 +            Tab::Color => {
 +                let Some(clip) = self.selected else {
-+                    ui.label(ar("المس مقطع فيديو أولاً"));
++                    ui.label(t("Select a clip"));
 +                    return;
 +                };
-+                let controls = [("التعريض", "exposure", -3.0..=3.0), ("التباين", "contrast", -100.0..=100.0), ("التشبع", "saturation", 0.0..=200.0), ("الحرارة", "temperature", -100.0..=100.0)];
++                let controls = [("Exposure", "exposure", -3.0..=3.0), ("Contrast", "contrast", -100.0..=100.0), ("Saturation", "saturation", 0.0..=200.0), ("Temperature", "temperature", -100.0..=100.0)];
 +                for (i, (label, id, range)) in controls.into_iter().enumerate() {
-+                    if ui.add(egui::Slider::new(&mut self.color[i], range).text(ar(label))).changed() {
++                    if ui.add(egui::Slider::new(&mut self.color[i], range).text(t(label))).changed() {
 +                        let r = edit::color(&mut self.app.session, clip, id, self.color[i]);
 +                        self.report(r);
 +                    }
@@ -8903,10 +8920,23 @@ index 0000000..fc78d87
 +
 +    /// Every engine command stays reachable: the full desktop interface and a command search.
 +    fn more(&mut self, ui: &mut egui::Ui) {
-+        if Self::tool(ui, "الوضع المتقدم") {
++        if Self::tool(ui, "Advanced") {
 +            self.advanced = true;
 +        }
-+        ui.label(ar("بحث في كل الأوامر"));
++        egui::ComboBox::from_label(t("Language"))
++            .selected_text(i18n::LANGUAGES.iter().find(|(c, _)| *c == self.language).map_or("English", |(_, n)| *n))
++            .show_ui(ui, |ui| {
++                for (code, name) in i18n::LANGUAGES {
++                    if ui.selectable_label(self.language == *code, *name).clicked() {
++                        self.language = (*code).to_string();
++                        i18n::apply_language(&mut self.app, ui.ctx(), code);
++                        if let Err(e) = std::fs::write(self.platform.dir.join("language.txt"), code) {
++                            self.status = e.to_string();
++                        }
++                    }
++                }
++            });
++        ui.label(t("Search"));
 +        ui.text_edit_singleline(&mut self.query);
 +        egui::ScrollArea::vertical().show(ui, |ui| {
 +            if let Some(id) = self.command {
@@ -8915,7 +8945,7 @@ index 0000000..fc78d87
 +                    ui.label(RichText::new(c.params).small());
 +                }
 +                ui.text_edit_multiline(&mut self.params);
-+                if Self::tool(ui, "تنفيذ") {
++                if Self::tool(ui, "Apply") {
 +                    let r = serde_json::from_str(&self.params).map_err(|e| e.to_string()).and_then(|p| self.app.session.execute(id, p).map_err(|e| e.to_string()));
 +                    self.status = match r {
 +                        Ok(v) => v.to_string().chars().take(200).collect(),
@@ -8952,7 +8982,7 @@ index 0000000..fc78d87
 +        egui::Panel::bottom("gesture").exact_size(20.0).show(ui, |_| {});
 +        if self.advanced {
 +            egui::Panel::top("back").show(ui, |ui| {
-+                if Self::tool(ui, "رجوع للهاتف") {
++                if Self::tool(ui, "Close") {
 +                    self.advanced = false;
 +                }
 +            });
@@ -8962,18 +8992,18 @@ index 0000000..fc78d87
 +        ensure_font(ui.ctx());
 +        egui::Panel::top("bar").show(ui, |ui| {
 +            ui.horizontal(|ui| {
-+                if Self::tool(ui, "تصدير") && self.app.session.active_sequence().is_some() && self.export.is_none() {
++                if Self::tool(ui, "Export") && self.app.session.active_sequence().is_some() && self.export.is_none() {
 +                    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
 +                    let path = self.platform.outbox().join(format!("filmcraft-{stamp}.mp4"));
 +                    match edit::export(&mut self.app.session, &path) {
 +                        Ok(job) => {
 +                            self.export = Some((job, path));
-+                            self.status = ar("جاري التصدير…");
++                            self.status = format!("{}…", t("Export"));
 +                        }
 +                        Err(e) => self.status = e,
 +                    }
 +                }
-+                if Self::tool(ui, "+ إضافة") {
++                if Self::tool(ui, "Import") {
 +                    self.platform.pick_media();
 +                }
 +            });
@@ -8983,10 +9013,9 @@ index 0000000..fc78d87
 +        });
 +        egui::Panel::bottom("tabs").show(ui, |ui| {
 +            ui.columns(6, |columns| {
-+                let tabs = [(Tab::Cut, "قص"), (Tab::Audio, "صوت"), (Tab::Text, "نص"), (Tab::Effects, "تأثيرات"), (Tab::Color, "ألوان"), (Tab::More, "المزيد")];
-+                // Right to left, as the mockup shows.
-+                for (column, (tab, label)) in columns.iter_mut().rev().zip(tabs) {
-+                    column.selectable_value(&mut self.tab, tab, RichText::new(ar(label)).size(13.0));
++                let tabs = [(Tab::Cut, "Cut"), (Tab::Audio, "Audio"), (Tab::Text, "Text"), (Tab::Effects, "Effects"), (Tab::Color, "Color"), (Tab::More, "Settings")];
++                for (column, (tab, label)) in columns.iter_mut().zip(tabs) {
++                    column.selectable_value(&mut self.tab, tab, RichText::new(t(label)).size(12.0));
 +                }
 +            });
 +        });
@@ -9001,17 +9030,27 @@ index 0000000..fc78d87
 +    }
 +}
 +
-+/// The desktop UI installs its own fonts; add an Arabic face whenever it is missing.
++/// The desktop UI installs its own fonts; add fallbacks for other scripts whenever they are missing.
 +fn ensure_font(ctx: &egui::Context) {
-+    let present = ctx.fonts(|f| f.definitions().font_data.contains_key("arabic"));
-+    if !present {
-+        let mut fonts = ctx.fonts(|f| f.definitions().clone());
-+        fonts.font_data.insert("arabic".into(), std::sync::Arc::new(egui::FontData::from_static(include_bytes!("../assets/DejaVuSans.ttf"))));
-+        for family in fonts.families.values_mut() {
-+            family.push("arabic".into());
-+        }
-+        ctx.set_fonts(fonts);
++    if ctx.fonts(|f| f.definitions().font_data.contains_key("fallback-0")) {
++        return;
 +    }
++    let mut data = vec![egui::FontData::from_static(include_bytes!("../assets/DejaVuSans.ttf"))];
++    // Android's own faces for Chinese, Japanese, Korean and Hindi.
++    for path in ["/system/fonts/NotoSansCJK-Regular.ttc", "/system/fonts/NotoSansDevanagari-VF.ttf", "/system/fonts/NotoSansDevanagari-Regular.ttf"] {
++        if let Ok(bytes) = std::fs::read(path) {
++            data.push(egui::FontData::from_owned(bytes));
++        }
++    }
++    let mut fonts = ctx.fonts(|f| f.definitions().clone());
++    for (n, face) in data.into_iter().enumerate() {
++        let name = format!("fallback-{n}");
++        fonts.font_data.insert(name.clone(), std::sync::Arc::new(face));
++        for family in fonts.families.values_mut() {
++            family.push(name.clone());
++        }
++    }
++    ctx.set_fonts(fonts);
 +}
 diff --git a/apps/filmcraft-android/tests/actions.rs b/apps/filmcraft-android/tests/actions.rs
 new file mode 100644
